@@ -14,6 +14,7 @@
 
 package org.finos.legend.pure.maven.compiler;
 
+import org.apache.maven.artifact.Artifact;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -33,6 +34,7 @@ import org.finos.legend.pure.m3.serialization.filesystem.repository.GenericCodeR
 import org.finos.legend.pure.m4.exception.PureCompilationException;
 import org.finos.legend.pure.m4.serialization.grammar.antlr.PureParserException;
 import org.finos.legend.pure.maven.shared.DependencyResolutionScope;
+import org.finos.legend.pure.maven.shared.ForkedGenerator;
 import org.finos.legend.pure.maven.shared.ProjectDependencyResolution;
 
 import java.io.File;
@@ -42,7 +44,10 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -110,6 +115,29 @@ public class PureCompilerMojo extends AbstractMojo
     @Parameter(defaultValue = "false", property = "pure.compiler.skip")
     private boolean skip;
 
+    /**
+     * Run Pure compilation in a child JVM. Bounds the heap per goal, returns heap and Metaspace on
+     * exit, and stops an OOM here from killing the whole reactor. Defaults to false.
+     */
+    @Parameter(defaultValue = "false", property = "pure.compiler.fork")
+    private boolean fork;
+
+    /**
+     * -Xmx for the forked JVM, e.g. "3g". Ignored unless {@code fork} is set.
+     */
+    @Parameter(property = "pure.compiler.forkHeap")
+    private String forkHeap;
+
+    @Parameter(readonly = true, required = true, defaultValue = "${project.build.directory}")
+    private File targetDirectory;
+
+    /**
+     * The plugin's own resolved dependencies. Needed only when forking: the child JVM has no
+     * Maven plugin realm to delegate to, so these must be on its classpath explicitly.
+     */
+    @Parameter(defaultValue = "${plugin.artifacts}", readonly = true, required = true)
+    private List<Artifact> pluginArtifacts;
+
     @Override
     public void execute() throws MojoExecutionException, MojoFailureException
     {
@@ -137,6 +165,12 @@ public class PureCompilerMojo extends AbstractMojo
             throw new MojoExecutionException("Error setting up classloader with project dependencies", e);
         }
 
+        if (this.fork)
+        {
+            executeForked(dependencyUrls, dependencyResolutionScope);
+            return;
+        }
+
         ClassLoader savedClassLoader = Thread.currentThread().getContextClassLoader();
         try (URLClassLoader classLoader = new URLClassLoader(dependencyUrls, savedClassLoader))
         {
@@ -151,6 +185,43 @@ public class PureCompilerMojo extends AbstractMojo
         {
             Thread.currentThread().setContextClassLoader(savedClassLoader);
         }
+    }
+
+    private void executeForked(URL[] dependencyUrls, DependencyResolutionScope dependencyResolutionScope) throws MojoExecutionException
+    {
+        getLog().info("Compiling Pure (forked JVM)");
+        File resolvedOutputDir = resolveOutputDirectory();
+        Set<String> resolvedRepos = resolveRepositoriesToSerialize(dependencyResolutionScope);
+        if ((resolvedRepos != null) && resolvedRepos.isEmpty())
+        {
+            getLog().warn("No repositories to serialize");
+            return;
+        }
+        boolean serializeReposIndividually = shouldSerializeIndividually(resolvedRepos);
+
+        // An empty --repositories means "all modules", which is exactly how a null resolvedRepos is
+        // treated in-process, so the null case needs no special encoding.
+        List<String> args = Arrays.asList(
+                "--outputDirectory=" + resolvedOutputDir.getAbsolutePath(),
+                "--repositories=" + joinCsv(resolvedRepos),
+                "--excludedRepositories=" + joinCsv(this.excludedRepositories),
+                "--serializeIndividually=" + serializeReposIndividually);
+
+        URL[] childClasspath = ForkedGenerator.buildChildClasspath(dependencyUrls, pluginClasspath());
+
+        ForkedGenerator.run(
+                "org.finos.legend.pure.m3.generator.compiler.PureCompilerBinaryGenerator",
+                args,
+                childClasspath,
+                this.forkHeap,
+                Collections.emptyList(),
+                this.targetDirectory,
+                getLog());
+    }
+
+    private static String joinCsv(Set<String> values)
+    {
+        return (values == null) ? "" : String.join(",", values);
     }
 
     private void executeWithinClassLoader(ClassLoader classLoader, DependencyResolutionScope dependencyResolutionScope) throws MojoExecutionException, MojoFailureException
@@ -280,4 +351,15 @@ public class PureCompilerMojo extends AbstractMojo
     {
         return (set != null) && !set.isEmpty();
     }
+
+    private java.util.List<File> pluginClasspath()
+    {
+        java.util.List<File> files = new java.util.ArrayList<>(this.pluginArtifacts.size());
+        for (Artifact artifact : this.pluginArtifacts)
+        {
+            files.add(artifact.getFile());
+        }
+        return files;
+    }
+
 }

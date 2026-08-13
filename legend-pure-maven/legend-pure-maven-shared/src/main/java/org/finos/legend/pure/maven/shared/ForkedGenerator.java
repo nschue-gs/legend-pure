@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -95,6 +96,37 @@ public class ForkedGenerator
         {
             deleteQuietly(argFile, log);
         }
+    }
+
+    /**
+     * Builds the classpath for the child JVM.
+     *
+     * <p>In-process, the mojo wraps the project dependencies in a URLClassLoader whose <em>parent</em>
+     * is the Maven plugin realm, so the plugin's own dependencies (the Pure generators and their
+     * transitive libraries) resolve through normal parent-first delegation. A child JVM has no such
+     * parent, so those entries must be added explicitly or the generator fails with
+     * ClassNotFoundException. Plugin entries come first to preserve parent-first precedence.
+     */
+    public static URL[] buildChildClasspath(URL[] projectClasspath, Collection<File> pluginClasspath)
+            throws MojoExecutionException
+    {
+        List<URL> combined = new ArrayList<>(pluginClasspath.size() + projectClasspath.length);
+        for (File file : pluginClasspath)
+        {
+            if (file != null)
+            {
+                try
+                {
+                    combined.add(file.toURI().toURL());
+                }
+                catch (IOException e)
+                {
+                    throw new MojoExecutionException("Cannot add plugin classpath entry: " + file, e);
+                }
+            }
+        }
+        combined.addAll(Arrays.asList(projectClasspath));
+        return combined.toArray(new URL[0]);
     }
 
     private static String javaExecutable()

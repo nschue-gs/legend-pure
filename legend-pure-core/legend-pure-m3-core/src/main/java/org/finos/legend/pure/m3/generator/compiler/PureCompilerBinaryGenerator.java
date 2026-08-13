@@ -52,14 +52,32 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 
 public class PureCompilerBinaryGenerator
 {
     private static final Logger LOGGER = LoggerFactory.getLogger(PureCompilerBinaryGenerator.class);
 
+    /**
+     * Two argument forms are supported.
+     *
+     * <p>Positional (unchanged, used by exec-maven-plugin):
+     * {@code <outputDirectory> [module...]}
+     *
+     * <p>Named, used when a Maven mojo forks this generator:
+     * {@code --outputDirectory=... --repositories=a,b --excludedRepositories=...
+     * --serializeIndividually=true|false}. An empty {@code --repositories} means "all modules",
+     * matching the behaviour of a null/empty module set.
+     */
     public static void main(String[] args)
     {
+        if ((args.length > 0) && args[0].startsWith("--"))
+        {
+            mainNamed(args);
+            return;
+        }
         Path outputDir = Paths.get(args[0]);
         MutableSet<String> modules = Sets.mutable.ofInitialCapacity(args.length - 1);
         if (args.length > 1)
@@ -68,6 +86,43 @@ public class PureCompilerBinaryGenerator
         }
 
         serializeModules(outputDir, modules);
+    }
+
+    private static void mainNamed(String[] args)
+    {
+        Map<String, String> options = new HashMap<>();
+        for (String arg : args)
+        {
+            int eq = arg.indexOf('=');
+            if (!arg.startsWith("--") || (eq < 0))
+            {
+                throw new IllegalArgumentException("Expected --key=value, got: " + arg);
+            }
+            options.put(arg.substring(2, eq), arg.substring(eq + 1));
+        }
+        MutableSet<String> modules = toSet(options.get("repositories"));
+        MutableSet<String> excluded = toSet(options.get("excludedRepositories"));
+        boolean individually = Boolean.parseBoolean(options.getOrDefault("serializeIndividually", "false"));
+        // A null ClassLoader makes serializeModules fall back to the thread context loader, which in
+        // a forked JVM is the system loader built from the classpath argfile.
+        serializeModules(Paths.get(options.get("outputDirectory")), null, modules, excluded, individually);
+    }
+
+    private static MutableSet<String> toSet(String csv)
+    {
+        MutableSet<String> set = Sets.mutable.empty();
+        if ((csv != null) && !csv.isEmpty())
+        {
+            for (String value : csv.split(","))
+            {
+                String trimmed = value.trim();
+                if (!trimmed.isEmpty())
+                {
+                    set.add(trimmed);
+                }
+            }
+        }
+        return set;
     }
 
     public static void serializeModules(Path outputDirectory, Iterable<String> modules)
