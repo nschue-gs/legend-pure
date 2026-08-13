@@ -227,7 +227,8 @@ public class JavaCodeGeneration
             }
 
             // Generate metadata and Java sources
-            Generate generate = generate(System.nanoTime(), allRepositories, selectedRepositories, classesDirectory.toPath(), codegenDirectory, generateMetadata, addExternalAPI, externalAPIPackage, generationType, generateSources, generatePureTests, log);
+            // Sources only need to be retained in memory if they will subsequently be compiled.
+            Generate generate = generate(System.nanoTime(), allRepositories, selectedRepositories, classesDirectory.toPath(), codegenDirectory, generateMetadata, addExternalAPI, externalAPIPackage, generationType, generateSources, generatePureTests, !preventJavaCompilation, log);
 
             // Compile Java sources
             if (!preventJavaCompilation)
@@ -326,7 +327,7 @@ public class JavaCodeGeneration
         return selected;
     }
 
-    private static Generate generate(long start, CodeRepositorySet allRepositories, SetIterable<String> selectedRepositories, Path metadataDirectory, Path codegenDirectory, boolean generateMetadata, boolean addExternalAPI, String externalAPIPackage, GenerationType generationType, boolean generateSources, boolean generatePureTests, Log log)
+    private static Generate generate(long start, CodeRepositorySet allRepositories, SetIterable<String> selectedRepositories, Path metadataDirectory, Path codegenDirectory, boolean generateMetadata, boolean addExternalAPI, String externalAPIPackage, GenerationType generationType, boolean generateSources, boolean generatePureTests, boolean retainSources, Log log)
     {
         // Initialize runtime
         PureRuntime runtime = initializeRuntime(start, allRepositories, selectedRepositories, log);
@@ -362,12 +363,12 @@ public class JavaCodeGeneration
         {
             case monolithic:
             {
-                generate = generator.generateOnly(true, generateSources, codegenDirectory);
+                generate = generator.generateOnly(true, generateSources, codegenDirectory, retainSources);
                 break;
             }
             case modular:
             {
-                generate = generator.generateOnly(selectedRepositories, true, generateSources, codegenDirectory);
+                generate = generator.generateOnly(selectedRepositories, true, generateSources, codegenDirectory, retainSources);
                 break;
             }
             default:

@@ -120,7 +120,16 @@ public class JavaStandaloneLibraryGenerator
 
     public Generate generateOnly(Iterable<String> repos, boolean modularMetadataIds, boolean writeJavaSourcesToDisk, Path pathToWriteTo)
     {
-        return generateOnly(getSourcesToCompile(repos), modularMetadataIds, writeJavaSourcesToDisk, pathToWriteTo);
+        return generateOnly(repos, modularMetadataIds, writeJavaSourcesToDisk, pathToWriteTo, true);
+    }
+
+    /**
+     * @param retainSources when false, generated sources are dropped once written to disk. Only pass
+     *                      false when the caller will not compile them (preventJavaCompilation).
+     */
+    public Generate generateOnly(Iterable<String> repos, boolean modularMetadataIds, boolean writeJavaSourcesToDisk, Path pathToWriteTo, boolean retainSources)
+    {
+        return generateOnly(getSourcesToCompile(repos), modularMetadataIds, writeJavaSourcesToDisk, pathToWriteTo, retainSources);
     }
 
     public Generate generateOnly(boolean writeJavaSourcesToDisk, Path pathToWriteTo)
@@ -130,7 +139,16 @@ public class JavaStandaloneLibraryGenerator
 
     public Generate generateOnly(boolean modularMetadataIds, boolean writeJavaSourcesToDisk, Path pathToWriteTo)
     {
-        return generateOnly(getSourcesToCompile(), modularMetadataIds, writeJavaSourcesToDisk, pathToWriteTo);
+        return generateOnly(modularMetadataIds, writeJavaSourcesToDisk, pathToWriteTo, true);
+    }
+
+    /**
+     * @param retainSources when false, generated sources are dropped once written to disk. Only pass
+     *                      false when the caller will not compile them (preventJavaCompilation).
+     */
+    public Generate generateOnly(boolean modularMetadataIds, boolean writeJavaSourcesToDisk, Path pathToWriteTo, boolean retainSources)
+    {
+        return generateOnly(getSourcesToCompile(), modularMetadataIds, writeJavaSourcesToDisk, pathToWriteTo, retainSources);
     }
 
     public PureJavaCompiler compile() throws PureJavaCompileException
@@ -240,6 +258,11 @@ public class JavaStandaloneLibraryGenerator
 
     private Generate generateOnly(SortedMap<String, MutableList<Source>> sourcesToCompile, boolean modularMetadataIds, boolean writeJavaSourcesToDisk, Path pathToWriteTo)
     {
+        return generateOnly(sourcesToCompile, modularMetadataIds, writeJavaSourcesToDisk, pathToWriteTo, true);
+    }
+
+    private Generate generateOnly(SortedMap<String, MutableList<Source>> sourcesToCompile, boolean modularMetadataIds, boolean writeJavaSourcesToDisk, Path pathToWriteTo, boolean retainSources)
+    {
         Generate generate = new Generate(new Message("")
         {
             @Override
@@ -250,7 +273,7 @@ public class JavaStandaloneLibraryGenerator
                     log.debug("  " + message);
                 }
             }
-        });
+        }, null, retainSources);
 
         if (modularMetadataIds)
         {
