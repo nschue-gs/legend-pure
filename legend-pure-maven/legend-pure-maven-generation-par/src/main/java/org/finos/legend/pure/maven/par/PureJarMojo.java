@@ -28,12 +28,16 @@ import org.eclipse.aether.RepositorySystemSession;
 import org.finos.legend.pure.m3.generator.Log;
 import org.finos.legend.pure.m3.generator.par.PureJarGenerator;
 import org.finos.legend.pure.maven.shared.DependencyResolutionScope;
+import org.finos.legend.pure.maven.shared.ForkedGenerator;
 import org.finos.legend.pure.maven.shared.ProjectDependencyResolution;
 
 import java.io.File;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 @Mojo(
@@ -96,6 +100,24 @@ public class PureJarMojo extends AbstractMojo
     @Parameter(defaultValue = "false", property = "pure.jar.skip")
     private boolean skip;
 
+    /**
+     * Run PAR generation in a child JVM. This bounds the heap per goal, returns both heap and
+     * Metaspace to the OS on exit, and stops an OOM in one module from killing the whole reactor.
+     * Defaults to false so existing builds are unaffected.
+     */
+    @Parameter(defaultValue = "false", property = "pure.jar.fork")
+    private boolean fork;
+
+    /**
+     * -Xmx for the forked JVM, e.g. "3g". Ignored unless {@code fork} is set. When unset the child
+     * inherits the JVM default, which is a fraction of container memory and is usually too small.
+     */
+    @Parameter(property = "pure.jar.forkHeap")
+    private String forkHeap;
+
+    @Parameter(readonly = true, required = true, defaultValue = "${project.build.directory}")
+    private File targetDirectory;
+
     @Component
     private ProjectDependenciesResolver mavenProjectDependenciesResolver;
 
@@ -120,6 +142,11 @@ public class PureJarMojo extends AbstractMojo
                     projectTestOutputDirectory,
                     mavenProjectDependenciesResolver
             );
+            if (this.fork)
+            {
+                executeForked(dependencyUrls);
+                return;
+            }
             try (URLClassLoader classLoader = new URLClassLoader(dependencyUrls, Thread.currentThread().getContextClassLoader()))
             {
                 Thread.currentThread().setContextClassLoader(classLoader);
@@ -138,6 +165,37 @@ public class PureJarMojo extends AbstractMojo
         {
             throw new MojoExecutionException("Error setting up classloader with project dependencies", e);
         }
+    }
+
+    private void executeForked(URL[] dependencyUrls) throws MojoExecutionException
+    {
+        List<String> args = Arrays.asList(
+                "--purePlatformVersion=" + nullToEmpty(this.purePlatformVersion),
+                "--modelVersion=" + nullToEmpty(this.modelVersion),
+                "--repositories=" + joinCsv(this.repositories),
+                "--excludedRepositories=" + joinCsv(this.excludedRepositories),
+                "--extraRepositories=" + joinCsv(this.extraRepositories),
+                "--sourceDirectory=" + ((this.sourceDirectory == null) ? "" : this.sourceDirectory.getAbsolutePath()),
+                "--outputDirectory=" + this.outputDirectory.getAbsolutePath());
+
+        ForkedGenerator.run(
+                "org.finos.legend.pure.m3.generator.par.PureJarGenerator",
+                args,
+                dependencyUrls,
+                this.forkHeap,
+                Collections.emptyList(),
+                this.targetDirectory,
+                getLog());
+    }
+
+    private static String joinCsv(Set<String> values)
+    {
+        return (values == null) ? "" : String.join(",", values);
+    }
+
+    private static String nullToEmpty(String value)
+    {
+        return (value == null) ? "" : value;
     }
 
     private void executeWithinClassLoader(ClassLoader classLoader) throws MojoExecutionException
