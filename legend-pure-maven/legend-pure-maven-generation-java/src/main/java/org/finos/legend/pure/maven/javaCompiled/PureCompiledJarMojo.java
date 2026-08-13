@@ -14,6 +14,7 @@
 
 package org.finos.legend.pure.maven.javaCompiled;
 
+import org.apache.maven.artifact.Artifact;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -26,6 +27,7 @@ import org.apache.maven.project.MavenProject;
 import org.apache.maven.project.ProjectDependenciesResolver;
 import org.eclipse.aether.RepositorySystemSession;
 import org.finos.legend.pure.maven.shared.DependencyResolutionScope;
+import org.finos.legend.pure.maven.shared.ForkedGenerator;
 import org.finos.legend.pure.maven.shared.ProjectDependencyResolution;
 import org.finos.legend.pure.runtime.java.compiled.generation.orchestrator.JavaCodeGeneration;
 import org.finos.legend.pure.runtime.java.compiled.generation.orchestrator.Log;
@@ -33,6 +35,9 @@ import org.finos.legend.pure.runtime.java.compiled.generation.orchestrator.Log;
 import java.io.File;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -53,6 +58,19 @@ public class PureCompiledJarMojo extends AbstractMojo
 
     @Parameter(defaultValue = "false")
     private boolean skip;
+
+    /**
+     * Run Java code generation in a child JVM. Bounds the heap per goal, returns heap and Metaspace
+     * on exit, and stops an OOM here from killing the whole reactor. Defaults to false.
+     */
+    @Parameter(defaultValue = "false", property = "pure.compiledJar.fork")
+    private boolean fork;
+
+    /**
+     * -Xmx for the forked JVM, e.g. "3g". Ignored unless {@code fork} is set.
+     */
+    @Parameter(property = "pure.compiledJar.forkHeap")
+    private String forkHeap;
 
     @Parameter
     private Set<String> repositories;
@@ -120,6 +138,13 @@ public class PureCompiledJarMojo extends AbstractMojo
     @Component
     private ProjectDependenciesResolver mavenProjectDependenciesResolver;
 
+    /**
+     * The plugin's own resolved dependencies. Needed only when forking: the child JVM has no
+     * Maven plugin realm to delegate to, so these must be on its classpath explicitly.
+     */
+    @Parameter(defaultValue = "${plugin.artifacts}", readonly = true, required = true)
+    private List<Artifact> pluginArtifacts;
+
     @Override
     public void execute() throws MojoExecutionException
     {
@@ -146,6 +171,12 @@ public class PureCompiledJarMojo extends AbstractMojo
 
         Log log = buildLog();
 
+        if (this.fork)
+        {
+            executeForked(dependencyUrls);
+            return;
+        }
+
         ClassLoader savedClassLoader = Thread.currentThread().getContextClassLoader();
         try (URLClassLoader cl = new URLClassLoader(dependencyUrls, savedClassLoader))
         {
@@ -162,6 +193,42 @@ public class PureCompiledJarMojo extends AbstractMojo
         {
             Thread.currentThread().setContextClassLoader(savedClassLoader);
         }
+    }
+
+    private void executeForked(URL[] dependencyUrls) throws MojoExecutionException
+    {
+        List<String> args = Arrays.asList(
+                "--repositories=" + joinCsv(this.repositories),
+                "--excludedRepositories=" + joinCsv(this.excludedRepositories),
+                "--extraRepositories=" + joinCsv(this.extraRepositories),
+                "--generationType=" + this.generationType.name(),
+                "--skip=" + this.skip,
+                "--addExternalAPI=" + this.addExternalAPI,
+                "--externalAPIPackage=" + ((this.externalAPIPackage == null) ? "" : this.externalAPIPackage),
+                "--generateMetadata=" + this.generateMetadata,
+                "--generateSources=" + this.generateSources,
+                // The in-process call passes generateTest=false explicitly; keep that behaviour.
+                "--generateTest=false",
+                "--preventJavaCompilation=" + this.preventJavaCompilation,
+                "--generatePureTests=" + this.generatePureTests,
+                "--classesDirectory=" + this.classesDirectory.getAbsolutePath(),
+                "--targetDirectory=" + this.targetDirectory.getAbsolutePath());
+
+        URL[] childClasspath = ForkedGenerator.buildChildClasspath(dependencyUrls, pluginClasspath());
+
+        ForkedGenerator.run(
+                "org.finos.legend.pure.runtime.java.compiled.generation.orchestrator.JavaCodeGeneration",
+                args,
+                childClasspath,
+                this.forkHeap,
+                Collections.emptyList(),
+                this.targetDirectory,
+                getLog());
+    }
+
+    private static String joinCsv(Set<String> values)
+    {
+        return (values == null) ? "" : String.join(",", values);
     }
 
     private Log buildLog()
@@ -199,4 +266,15 @@ public class PureCompiledJarMojo extends AbstractMojo
             }
         };
     }
+
+    private java.util.List<File> pluginClasspath()
+    {
+        java.util.List<File> files = new java.util.ArrayList<>(this.pluginArtifacts.size());
+        for (Artifact artifact : this.pluginArtifacts)
+        {
+            files.add(artifact.getFile());
+        }
+        return files;
+    }
+
 }

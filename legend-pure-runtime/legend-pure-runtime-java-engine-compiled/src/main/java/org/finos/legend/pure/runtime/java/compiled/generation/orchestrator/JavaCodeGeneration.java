@@ -54,7 +54,9 @@ import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public class JavaCodeGeneration
@@ -94,6 +96,11 @@ public class JavaCodeGeneration
                 System.out.println(s);
             }
         };
+        if ((args.length > 0) && args[0].startsWith("--"))
+        {
+            mainNamed(args, log);
+            return;
+        }
         doIt(
                 Sets.mutable.with(args[0]),
                 Sets.mutable.empty(),
@@ -111,6 +118,64 @@ public class JavaCodeGeneration
                 true,
                 log
         );
+    }
+
+    /**
+     * Named-argument form, used when a Maven mojo forks this generator so the full parameter surface
+     * survives the process boundary. The positional form above is unchanged.
+     */
+    private static void mainNamed(String[] args, Log log)
+    {
+        Map<String, String> options = new HashMap<>();
+        for (String arg : args)
+        {
+            int eq = arg.indexOf('=');
+            if (!arg.startsWith("--") || (eq < 0))
+            {
+                throw new IllegalArgumentException("Expected --key=value, got: " + arg);
+            }
+            options.put(arg.substring(2, eq), arg.substring(eq + 1));
+        }
+        doIt(
+                toSet(options.get("repositories")),
+                toSet(options.get("excludedRepositories")),
+                toSet(options.get("extraRepositories")),
+                GenerationType.valueOf(options.getOrDefault("generationType", GenerationType.modular.name())),
+                flag(options, "skip", false),
+                flag(options, "addExternalAPI", false),
+                options.getOrDefault("externalAPIPackage", ""),
+                flag(options, "generateMetadata", true),
+                flag(options, "generateSources", true),
+                flag(options, "generateTest", false),
+                flag(options, "preventJavaCompilation", false),
+                new File(options.get("classesDirectory")),
+                new File(options.get("targetDirectory")),
+                flag(options, "generatePureTests", true),
+                log
+        );
+    }
+
+    private static boolean flag(Map<String, String> options, String key, boolean defaultValue)
+    {
+        String value = options.get(key);
+        return (value == null) ? defaultValue : Boolean.parseBoolean(value);
+    }
+
+    private static Set<String> toSet(String csv)
+    {
+        MutableSet<String> set = Sets.mutable.empty();
+        if ((csv != null) && !csv.isEmpty())
+        {
+            for (String value : csv.split(","))
+            {
+                String trimmed = value.trim();
+                if (!trimmed.isEmpty())
+                {
+                    set.add(trimmed);
+                }
+            }
+        }
+        return set;
     }
 
     @Deprecated

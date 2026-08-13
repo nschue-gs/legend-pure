@@ -14,6 +14,7 @@
 
 package org.finos.legend.pure.maven.par;
 
+import org.apache.maven.artifact.Artifact;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
@@ -121,6 +122,13 @@ public class PureJarMojo extends AbstractMojo
     @Component
     private ProjectDependenciesResolver mavenProjectDependenciesResolver;
 
+    /**
+     * The plugin's own resolved dependencies. Needed only when forking: the child JVM has no
+     * Maven plugin realm to delegate to, so these must be on its classpath explicitly.
+     */
+    @Parameter(defaultValue = "${plugin.artifacts}", readonly = true, required = true)
+    private List<Artifact> pluginArtifacts;
+
     @Override
     public void execute() throws MojoExecutionException
     {
@@ -178,10 +186,12 @@ public class PureJarMojo extends AbstractMojo
                 "--sourceDirectory=" + ((this.sourceDirectory == null) ? "" : this.sourceDirectory.getAbsolutePath()),
                 "--outputDirectory=" + this.outputDirectory.getAbsolutePath());
 
+        URL[] childClasspath = ForkedGenerator.buildChildClasspath(dependencyUrls, pluginClasspath());
+
         ForkedGenerator.run(
                 "org.finos.legend.pure.m3.generator.par.PureJarGenerator",
                 args,
-                dependencyUrls,
+                childClasspath,
                 this.forkHeap,
                 Collections.emptyList(),
                 this.targetDirectory,
@@ -238,4 +248,15 @@ public class PureJarMojo extends AbstractMojo
             throw new MojoExecutionException((eMessage == null) ? baseMessage : (baseMessage + ": " + eMessage), e);
         }
     }
+
+    private java.util.List<File> pluginClasspath()
+    {
+        java.util.List<File> files = new java.util.ArrayList<>(this.pluginArtifacts.size());
+        for (Artifact artifact : this.pluginArtifacts)
+        {
+            files.add(artifact.getFile());
+        }
+        return files;
+    }
+
 }
