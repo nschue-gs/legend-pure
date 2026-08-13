@@ -40,13 +40,26 @@ public class Generate
 {
     private final Message message;
     private final JavaCompilerEventObserver observer;
+    private final boolean retainSources;
     private final MutableOrderedMap<String, ImmutableList<StringJavaSource>> javaSourcesByGroup = OrderedMapAdapter.adapt(new LinkedHashMap<>());
     private ImmutableList<StringJavaSource> externalizableSources = Lists.immutable.empty();
 
-    public Generate(Message message, JavaCompilerEventObserver observer)
+    /**
+     * @param retainSources when false, generated sources are not accumulated in memory after being
+     *                      written to disk. Only safe when the caller does not subsequently compile
+     *                      them (i.e. preventJavaCompilation), since getJavaSourcesByGroup() will
+     *                      then return an empty map.
+     */
+    public Generate(Message message, JavaCompilerEventObserver observer, boolean retainSources)
     {
         this.message = message;
         this.observer = (observer == null) ? VoidJavaCompilerEventObserver.VOID_JAVA_COMPILER_EVENT_OBSERVER : observer;
+        this.retainSources = retainSources;
+    }
+
+    public Generate(Message message, JavaCompilerEventObserver observer)
+    {
+        this(message, observer, true);
     }
 
     public Generate(Message message)
@@ -123,7 +136,10 @@ public class Generate
                     long start = System.currentTimeMillis();
                     JavaSourceCodeGenerator sourceCodeGenerator = sourceCodeGeneratorFn.apply(compileGroup);
                     ListIterable<StringJavaSource> compileGroupJavaSources = generate(compileGroup, sources, sourceCodeGenerator, sourceCounter, totalSourceCount, generatePureTests);
-                    this.javaSourcesByGroup.put(compileGroup, compileGroupJavaSources.toImmutable());
+                    if (this.retainSources)
+                    {
+                        this.javaSourcesByGroup.put(compileGroup, compileGroupJavaSources.toImmutable());
+                    }
                     log.debug("      generated " + compileGroupJavaSources.size() + " sources in " + ((float) (System.currentTimeMillis() - start) / 1000) + "s");
                 }
                 else
