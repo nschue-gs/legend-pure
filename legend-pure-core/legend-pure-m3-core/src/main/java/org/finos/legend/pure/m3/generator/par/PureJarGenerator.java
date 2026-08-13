@@ -16,6 +16,7 @@ package org.finos.legend.pure.m3.generator.par;
 
 import org.eclipse.collections.api.RichIterable;
 import org.eclipse.collections.api.factory.Sets;
+import org.eclipse.collections.api.set.MutableSet;
 import org.finos.legend.pure.m3.generator.Log;
 import org.finos.legend.pure.m3.generator.LogToSystemOut;
 import org.finos.legend.pure.m3.serialization.filesystem.repository.CodeRepository;
@@ -29,17 +30,90 @@ import org.finos.legend.pure.m3.serialization.runtime.ParserService;
 import java.io.File;
 import java.net.URL;
 import java.nio.file.Paths;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public class PureJarGenerator
 {
+    /**
+     * Two argument forms are supported.
+     *
+     * <p>Positional (unchanged, used by exec-maven-plugin):
+     * {@code <purePlatformVersion> <repository> <outputDirectory>}
+     *
+     * <p>Named, used when a Maven mojo forks this generator so that the full parameter surface can
+     * be passed across the process boundary:
+     * {@code --purePlatformVersion=... --repositories=a,b --excludedRepositories=... }
+     * {@code --extraRepositories=... --modelVersion=... --sourceDirectory=... --outputDirectory=...}
+     * Comma-separated lists may be empty; omitted options default to empty/null.
+     */
     public static void main(String[] args) throws Exception
     {
+        if ((args.length > 0) && args[0].startsWith("--"))
+        {
+            mainNamed(args);
+            return;
+        }
         String purePlatformVersion = args[0];
         String repositories = args[1];
         String outputDirectory = args[2];
         doGeneratePAR(Sets.mutable.with(repositories), Sets.mutable.empty(), Sets.mutable.empty(), purePlatformVersion, null, null, new File(outputDirectory), new LogToSystemOut());
+    }
+
+    private static void mainNamed(String[] args) throws Exception
+    {
+        Map<String, String> options = new HashMap<>();
+        for (String arg : args)
+        {
+            if (!arg.startsWith("--"))
+            {
+                throw new IllegalArgumentException("Expected --key=value, got: " + arg);
+            }
+            int eq = arg.indexOf('=');
+            if (eq < 0)
+            {
+                throw new IllegalArgumentException("Expected --key=value, got: " + arg);
+            }
+            options.put(arg.substring(2, eq), arg.substring(eq + 1));
+        }
+        doGeneratePAR(
+                toSet(options.get("repositories")),
+                toSet(options.get("excludedRepositories")),
+                toSet(options.get("extraRepositories")),
+                emptyToNull(options.get("purePlatformVersion")),
+                emptyToNull(options.get("modelVersion")),
+                toFile(options.get("sourceDirectory")),
+                toFile(options.get("outputDirectory")),
+                new LogToSystemOut());
+    }
+
+    private static Set<String> toSet(String csv)
+    {
+        MutableSet<String> set = Sets.mutable.empty();
+        if ((csv != null) && !csv.isEmpty())
+        {
+            for (String value : csv.split(","))
+            {
+                String trimmed = value.trim();
+                if (!trimmed.isEmpty())
+                {
+                    set.add(trimmed);
+                }
+            }
+        }
+        return set;
+    }
+
+    private static File toFile(String path)
+    {
+        return ((path == null) || path.isEmpty()) ? null : new File(path);
+    }
+
+    private static String emptyToNull(String value)
+    {
+        return ((value == null) || value.isEmpty()) ? null : value;
     }
 
     public static void doGeneratePAR(Set<String> repositories, Set<String> excludedRepositories, Set<String> extraRepositories, String purePlatformVersion, String modelVersion, File sourceDirectory, File outputDirectory, Log log) throws Exception
