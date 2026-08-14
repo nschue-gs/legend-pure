@@ -256,6 +256,11 @@ public class GraphLoader
         MutableList<String> loadedPaths = Lists.mutable.withAll(fileBytes.keysView());
         ListIterable<SourceDeserializationResult> results = deserializeFiles(fileBytes, message);
 
+        if (Boolean.getBoolean("pure.probe.propertyHistogram"))
+        {
+            org.finos.legend.pure.m3.serialization.runtime.binary.BinaryModelSourceDeserializer.dumpPropertyHistogram(results, loadedPaths.size());
+        }
+
         // A/B probe: retaining `fileBytes` reproduces the pre-fix behaviour inside the same binary,
         // so the released bytes can be measured directly rather than inferred from a noisy
         // minimum-passing-heap bisection.
@@ -271,6 +276,14 @@ public class GraphLoader
         }
 
         loadDeserializationResults(results, message);
+
+        if (Boolean.getBoolean("pure.probe.graphLoader"))
+        {
+            System.gc();
+            System.err.printf("[GRAPHLOADER-PROBE] POSTLOAD files=%d liveAfterGC=%.1f MB%n", loadedPaths.size(),
+                    (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576.0);
+        }
+
         this.loadedFiles.addAllIterable(loadedPaths);
 
         // Keep the probe reference reachable across the peak so the A/B is honest.

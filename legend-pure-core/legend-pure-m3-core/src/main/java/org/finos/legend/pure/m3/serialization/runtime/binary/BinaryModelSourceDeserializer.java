@@ -519,8 +519,49 @@ public class BinaryModelSourceDeserializer
         }
     }
 
+    /**
+     * Probe: distribution of per-node property counts, to judge whether the per-node UnifiedMap can
+     * be replaced by a compact array-backed representation. Peak memory during a load is dominated
+     * by these nodes, so their per-instance overhead matters.
+     */
+    public static void dumpPropertyHistogram(Iterable<SourceDeserializationResult> results, int fileCount)
+    {
+        long nodes = 0;
+        long totalProps = 0;
+        int[] buckets = new int[10];
+        for (SourceDeserializationResult result : results)
+        {
+            if (!result.hasDeserializationNodes())
+            {
+                continue;
+            }
+            for (DeserializationNode node : result.getDeserializationNodes())
+            {
+                if (node instanceof InternalNode)
+                {
+                    MutableMap<ListIterable<String>, ListIterable<Reference>> props = ((InternalNode) node).properties;
+                    int n = (props == null) ? 0 : props.size();
+                    nodes++;
+                    totalProps += n;
+                    buckets[Math.min(n, buckets.length - 1)]++;
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder("[PROP-HISTOGRAM] files=").append(fileCount)
+                .append(" nodes=").append(nodes)
+                .append(" meanProps=").append(nodes == 0 ? 0 : (totalProps / (double) nodes));
+        for (int i = 0; i < buckets.length; i++)
+        {
+            sb.append(" | ").append(i == buckets.length - 1 ? (i + "+") : String.valueOf(i)).append(':').append(buckets[i]);
+        }
+        System.err.println(sb);
+    }
+
     private static class InternalNode implements DeserializationNode
     {
+        /** A/B switch so the effect can be measured within a single binary. */
+        private static final boolean RELEASE_DRAINED_PROPERTY_MAPS = !Boolean.getBoolean("pure.probe.retainPropertyMaps");
+
         private final byte type;
         private final String name;
         private final Reference pkg;
@@ -528,7 +569,13 @@ public class BinaryModelSourceDeserializer
         private final Reference classifierReference;
         private final SourceInformation sourceInfo;
         private final int compileStateBitSet;
-        private final MutableMap<ListIterable<String>, ListIterable<Reference>> properties = Maps.mutable.empty();
+        /**
+         * Drained entry-by-entry as references resolve. Eclipse Collections maps do not shrink their
+         * backing table on remove, so a drained map still holds its Object[]; with millions of nodes
+         * alive at once that is significant. Released (set to null) once empty -- see
+         * {@link #releaseIfDrained()}. All readers tolerate null.
+         */
+        private MutableMap<ListIterable<String>, ListIterable<Reference>> properties = Maps.mutable.empty();
         private CoreInstance instance = null;
 
         private InternalNode(byte type, String name, Reference pkg, String classifierPath, Reference classifierReference, SourceInformation sourceInfo, int compileStateBitSet)
@@ -621,7 +668,7 @@ public class BinaryModelSourceDeserializer
             }
 
             // Resolve property values
-            if (this.properties.notEmpty())
+            if ((this.properties != null) && this.properties.notEmpty())
             {
                 this.properties.forEachKeyValue((realKey, references) -> references.forEachWithIndex((reference, index) ->
                 {
@@ -649,11 +696,25 @@ public class BinaryModelSourceDeserializer
             return new ReferenceResolutionResult(newlyResolved.getCount(), unresolved.getCount());
         }
 
+        /**
+         * Once every property has been applied to the instance, the map is dead weight: it retains
+         * its backing table even when empty, and these nodes stay reachable until the whole load
+         * finishes.
+         */
+        private void releaseIfDrained()
+        {
+            if (RELEASE_DRAINED_PROPERTY_MAPS && (this.properties != null) && this.properties.isEmpty())
+            {
+                this.properties = null;
+            }
+        }
+
         @Override
         public void populateResolvedProperties()
         {
-            if (this.properties.isEmpty())
+            if ((this.properties == null) || this.properties.isEmpty())
             {
+                releaseIfDrained();
                 return;
             }
             this.properties.keysView().toList().forEach(propertyKey ->
@@ -743,6 +804,7 @@ public class BinaryModelSourceDeserializer
                     }
                 }
             });
+            releaseIfDrained();
         }
 
         @Override
@@ -752,7 +814,10 @@ public class BinaryModelSourceDeserializer
             {
                 target.add(this.classifierReference);
             }
-            this.properties.forEachValue(references -> references.reject(Reference::isResolved, target));
+            if (this.properties != null)
+            {
+                this.properties.forEachValue(references -> references.reject(Reference::isResolved, target));
+            }
         }
 
         @Override
