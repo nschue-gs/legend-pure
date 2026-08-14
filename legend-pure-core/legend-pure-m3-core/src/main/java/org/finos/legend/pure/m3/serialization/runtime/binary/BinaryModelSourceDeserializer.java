@@ -27,6 +27,9 @@ import org.eclipse.collections.impl.block.factory.Functions;
 import org.eclipse.collections.impl.factory.Multimaps;
 import org.eclipse.collections.impl.list.fixed.ArrayAdapter;
 import org.eclipse.collections.impl.utility.LazyIterate;
+
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import org.finos.legend.pure.m3.coreinstance.M3CoreInstanceFactoryRegistry;
 import org.finos.legend.pure.m3.coreinstance.factory.CompositeCoreInstanceFactory;
 import org.finos.legend.pure.m3.navigation.M3PropertyPaths;
@@ -539,7 +542,7 @@ public class BinaryModelSourceDeserializer
             {
                 if (node instanceof InternalNode)
                 {
-                    MutableMap<ListIterable<String>, ListIterable<Reference>> props = ((InternalNode) node).properties;
+                    PropertyStore props = ((InternalNode) node).properties;
                     int n = (props == null) ? 0 : props.size();
                     nodes++;
                     totalProps += n;
@@ -555,6 +558,169 @@ public class BinaryModelSourceDeserializer
             sb.append(" | ").append(i == buckets.length - 1 ? (i + "+") : String.valueOf(i)).append(':').append(buckets[i]);
         }
         System.err.println(sb);
+    }
+
+    /**
+     * Property storage for a single deserialized node.
+     *
+     * <p>Measured across the largest observed load: 5,518,984 nodes, mean 2.53 properties, ~93 %
+     * holding four or fewer. A {@code UnifiedMap} costs roughly 128 bytes per node before any
+     * content -- the map object plus an {@code Object[16]} sized for eight entries -- which is about
+     * 700 MB of pure overhead at the point where the heap peaks (inside {@code deserializeFiles}).
+     *
+     * <p>Two interleaved-array slots per entry with a linear scan is both smaller and faster at these
+     * sizes. Promotes to a {@code UnifiedMap} beyond {@link #MAX_COMPACT} entries so pathological
+     * nodes do not degrade to quadratic behaviour.
+     */
+    private static final class PropertyStore
+    {
+        private static final int MAX_COMPACT = 8;
+
+        private Object[] entries;
+        private int entryCount;
+        private MutableMap<ListIterable<String>, ListIterable<Reference>> overflow;
+
+        void put(ListIterable<String> key, ListIterable<Reference> values)
+        {
+            if (this.overflow != null)
+            {
+                this.overflow.put(key, values);
+                return;
+            }
+            int index = indexOf(key);
+            if (index >= 0)
+            {
+                this.entries[index + 1] = values;
+                return;
+            }
+            if (this.entries == null)
+            {
+                this.entries = new Object[4];
+            }
+            else if ((this.entryCount * 2) == this.entries.length)
+            {
+                if (this.entryCount >= MAX_COMPACT)
+                {
+                    // Copy into a local first: forEachKeyValue delegates to this.overflow as soon as
+                    // it is non-null, so assigning it before the copy would silently drop every
+                    // existing entry.
+                    MutableMap<ListIterable<String>, ListIterable<Reference>> promoted = Maps.mutable.ofInitialCapacity(this.entryCount + 1);
+                    forEachKeyValue(promoted::put);
+                    promoted.put(key, values);
+                    this.overflow = promoted;
+                    this.entries = null;
+                    this.entryCount = 0;
+                    return;
+                }
+                Object[] grown = new Object[this.entries.length * 2];
+                System.arraycopy(this.entries, 0, grown, 0, this.entries.length);
+                this.entries = grown;
+            }
+            this.entries[this.entryCount * 2] = key;
+            this.entries[(this.entryCount * 2) + 1] = values;
+            this.entryCount++;
+        }
+
+        @SuppressWarnings("unchecked")
+        ListIterable<Reference> get(ListIterable<String> key)
+        {
+            if (this.overflow != null)
+            {
+                return this.overflow.get(key);
+            }
+            int index = indexOf(key);
+            return (index < 0) ? null : (ListIterable<Reference>) this.entries[index + 1];
+        }
+
+        void remove(ListIterable<String> key)
+        {
+            if (this.overflow != null)
+            {
+                this.overflow.remove(key);
+                return;
+            }
+            int index = indexOf(key);
+            if (index < 0)
+            {
+                return;
+            }
+            int lastIndex = (this.entryCount - 1) * 2;
+            this.entries[index] = this.entries[lastIndex];
+            this.entries[index + 1] = this.entries[lastIndex + 1];
+            this.entries[lastIndex] = null;
+            this.entries[lastIndex + 1] = null;
+            this.entryCount--;
+        }
+
+        int size()
+        {
+            return (this.overflow != null) ? this.overflow.size() : this.entryCount;
+        }
+
+        boolean isEmpty()
+        {
+            return size() == 0;
+        }
+
+        boolean notEmpty()
+        {
+            return size() != 0;
+        }
+
+        @SuppressWarnings("unchecked")
+        void forEachKeyValue(BiConsumer<ListIterable<String>, ListIterable<Reference>> consumer)
+        {
+            if (this.overflow != null)
+            {
+                this.overflow.forEachKeyValue(consumer::accept);
+                return;
+            }
+            for (int i = 0; i < this.entryCount; i++)
+            {
+                consumer.accept((ListIterable<String>) this.entries[i * 2], (ListIterable<Reference>) this.entries[(i * 2) + 1]);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        void forEachValue(Consumer<ListIterable<Reference>> consumer)
+        {
+            if (this.overflow != null)
+            {
+                this.overflow.forEachValue(consumer::accept);
+                return;
+            }
+            for (int i = 0; i < this.entryCount; i++)
+            {
+                consumer.accept((ListIterable<Reference>) this.entries[(i * 2) + 1]);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        MutableList<ListIterable<String>> keysList()
+        {
+            if (this.overflow != null)
+            {
+                return this.overflow.keysView().toList();
+            }
+            MutableList<ListIterable<String>> keys = Lists.mutable.withInitialCapacity(this.entryCount);
+            for (int i = 0; i < this.entryCount; i++)
+            {
+                keys.add((ListIterable<String>) this.entries[i * 2]);
+            }
+            return keys;
+        }
+
+        private int indexOf(ListIterable<String> key)
+        {
+            for (int i = 0; i < this.entryCount; i++)
+            {
+                if (key.equals(this.entries[i * 2]))
+                {
+                    return i * 2;
+                }
+            }
+            return -1;
+        }
     }
 
     private static class InternalNode implements DeserializationNode
@@ -575,7 +741,7 @@ public class BinaryModelSourceDeserializer
          * alive at once that is significant. Released (set to null) once empty -- see
          * {@link #releaseIfDrained()}. All readers tolerate null.
          */
-        private MutableMap<ListIterable<String>, ListIterable<Reference>> properties = Maps.mutable.empty();
+        private PropertyStore properties = new PropertyStore();
         private CoreInstance instance = null;
 
         private InternalNode(byte type, String name, Reference pkg, String classifierPath, Reference classifierReference, SourceInformation sourceInfo, int compileStateBitSet)
@@ -717,7 +883,7 @@ public class BinaryModelSourceDeserializer
                 releaseIfDrained();
                 return;
             }
-            this.properties.keysView().toList().forEach(propertyKey ->
+            this.properties.keysList().forEach(propertyKey ->
             {
                 ListIterable<Reference> references = this.properties.get(propertyKey);
                 if (references.allSatisfy(Reference::isResolved))
