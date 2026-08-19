@@ -25,6 +25,7 @@ import org.apache.maven.project.DependencyResolutionException;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.project.ProjectDependenciesResolver;
 import org.eclipse.aether.RepositorySystemSession;
+import org.finos.legend.pure.m3.generator.BuildFingerprint;
 import org.finos.legend.pure.m3.generator.Log;
 import org.finos.legend.pure.m3.generator.par.PureJarGenerator;
 import org.finos.legend.pure.maven.shared.DependencyResolutionScope;
@@ -35,6 +36,7 @@ import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.Set;
+import java.util.TreeSet;
 
 @Mojo(
         name = "build-pure-jar",
@@ -93,8 +95,33 @@ public class PureJarMojo extends AbstractMojo
     @Parameter(readonly = true, required = true, defaultValue = "${project}")
     private MavenProject mavenProject;
 
+    /**
+     * The build directory and this plugin's version are injected as plain values rather than read off
+     * {@code project.getBuild()} / {@code mojoExecution.getPlugin()}, both of which return
+     * {@code maven-model} types and would add an undeclared dependency that
+     * {@code dependency:analyze-only} fails the build on.
+     */
+    @Parameter(readonly = true, required = true, defaultValue = "${project.build.directory}")
+    private File buildDirectory;
+
+    @Parameter(readonly = true, defaultValue = "${plugin.version}")
+    private String pluginVersion;
+
     @Parameter(defaultValue = "false", property = "pure.jar.skip")
     private boolean skip;
+
+    /**
+     * <p>Skip regeneration when this goal's inputs are unchanged since the last successful run in this
+     * {@code target/} directory. Off by default, so the goal behaves exactly as before unless opted
+     * in.</p>
+     *
+     * <p>Inputs are the goal's parameters, the module's own Pure sources under
+     * {@link #sourceDirectory}, and the Pure-bearing entries on the dependency classpath. See
+     * {@link BuildFingerprint} for how they are identified and what that does and does not
+     * detect.</p>
+     */
+    @Parameter(defaultValue = "false", property = "legend.pure.incremental")
+    private boolean incremental;
 
     @Component
     private ProjectDependenciesResolver mavenProjectDependenciesResolver;
@@ -120,6 +147,14 @@ public class PureJarMojo extends AbstractMojo
                     projectTestOutputDirectory,
                     mavenProjectDependenciesResolver
             );
+            File marker = new File(this.buildDirectory, "legend-pure-build-pure-jar.inputs");
+            String fingerprint = this.incremental ? this.fingerprint(dependencyUrls) : null;
+            if (this.incremental && BuildFingerprint.isUpToDate(marker, fingerprint))
+            {
+                getLog().info("  Pure PAR generation is up to date, skipping");
+                return;
+            }
+
             try (URLClassLoader classLoader = new URLClassLoader(dependencyUrls, Thread.currentThread().getContextClassLoader()))
             {
                 Thread.currentThread().setContextClassLoader(classLoader);
@@ -133,11 +168,61 @@ public class PureJarMojo extends AbstractMojo
             {
                 Thread.currentThread().setContextClassLoader(savedClassLoader);
             }
+
+            // Reached only on success -- executeWithinClassLoader propagates its failures.
+            if (this.incremental)
+            {
+                BuildFingerprint.writeMarker(marker, fingerprint, BuildFingerprint.filesMatching(this.outputDirectory, ".par"));
+            }
         }
         catch (DependencyResolutionException e)
         {
             throw new MojoExecutionException("Error setting up classloader with project dependencies", e);
         }
+    }
+
+    private String fingerprint(URL[] dependencyUrls)
+    {
+        BuildFingerprint.Builder builder = BuildFingerprint.builder()
+                .add("goal", "build-pure-jar")
+                .add("plugin", this.pluginVersion)
+                .add("purePlatformVersion", this.purePlatformVersion)
+                .add("modelVersion", this.modelVersion)
+                .add("repositories", canonical(this.repositories))
+                .add("excludedRepositories", canonical(this.excludedRepositories))
+                .add("extraRepositories", canonical(this.extraRepositories))
+                .add("outputDirectory", this.outputDirectory)
+                .addFileTree("sourceDirectory", this.sourceDirectory);
+        // Definition files may sit outside sourceDirectory, so stamp them individually too.
+        if (this.extraRepositories != null)
+        {
+            this.extraRepositories.forEach(r -> builder.addFileTree("extraRepository", new File(r)));
+        }
+        // The module's own output directories are on this classpath and are where this goal writes its
+        // PARs; folding them in would make the fingerprint self-invalidating.
+        builder.addClasspathPureInputs("classpath", dependencyUrls, this.projectOutputDirectory, this.projectTestOutputDirectory, this.outputDirectory);
+        if (Boolean.getBoolean("legend.pure.incremental.debug"))
+        {
+            File dump = new File(this.buildDirectory, "legend-pure-build-pure-jar.fingerprint-inputs");
+            try
+            {
+                java.nio.file.Files.write(dump.toPath(), builder.lines(), java.nio.charset.StandardCharsets.UTF_8);
+                getLog().info("  Wrote fingerprint inputs to " + dump);
+            }
+            catch (IOException e)
+            {
+                getLog().warn("Could not write fingerprint inputs: " + e);
+            }
+        }
+        return builder.compute();
+    }
+
+    /**
+     * Sets iterate in unspecified order, so render them deterministically before fingerprinting.
+     */
+    private static String canonical(Set<String> values)
+    {
+        return (values == null) ? "<null>" : new TreeSet<>(values).toString();
     }
 
     private void executeWithinClassLoader(ClassLoader classLoader) throws MojoExecutionException
