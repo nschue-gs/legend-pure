@@ -29,7 +29,6 @@ import org.finos.legend.pure.m3.serialization.compiler.metadata.ModuleMetadataSe
 import org.finos.legend.pure.m3.serialization.filesystem.repository.CodeRepository;
 import org.finos.legend.pure.m3.serialization.filesystem.repository.CodeRepositoryProviderHelper;
 import org.finos.legend.pure.m3.serialization.filesystem.repository.CodeRepositorySet;
-import org.finos.legend.pure.m3.serialization.filesystem.repository.GenericCodeRepository;
 import org.finos.legend.pure.m3.serialization.filesystem.usercodestorage.classpath.ClassLoaderCodeStorage;
 import org.finos.legend.pure.m3.serialization.filesystem.usercodestorage.composite.CompositeCodeStorage;
 import org.finos.legend.pure.m3.serialization.grammar.Parser;
@@ -51,9 +50,7 @@ import org.finos.legend.pure.runtime.java.compiled.generation.JavaStandaloneLibr
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.net.URL;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.Locale;
 import java.util.Set;
 
@@ -269,38 +266,8 @@ public class JavaCodeGeneration
     {
         ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
         CodeRepositorySet.Builder builder = CodeRepositorySet.newBuilder().withCodeRepositories(CodeRepositoryProviderHelper.findCodeRepositories(classLoader, true));
-        if (extraRepositories != null)
-        {
-            extraRepositories.forEach(r -> builder.addCodeRepository(getExtraRepository(classLoader, r)));
-        }
+        CodeRepositoryProviderHelper.addExtraRepositories(builder, classLoader, extraRepositories);
         return builder.build();
-    }
-
-    private static GenericCodeRepository getExtraRepository(ClassLoader classLoader, String extraRepository)
-    {
-        // First check if this is a resource
-        URL url = classLoader.getResource(extraRepository);
-        if (url != null)
-        {
-            try
-            {
-                return GenericCodeRepository.build(url);
-            }
-            catch (Exception e)
-            {
-                throw new RuntimeException("Error loading extra repository \"" + extraRepository + "\" from resource " + url, e);
-            }
-        }
-
-        // If it's not a resource, assume it is a file path
-        try
-        {
-            return GenericCodeRepository.build(Paths.get(extraRepository));
-        }
-        catch (Exception e)
-        {
-            throw new RuntimeException("Error loading extra repository \"" + extraRepository + "\"", e);
-        }
     }
 
     private static MutableSet<String> getSelectedRepositories(CodeRepositorySet allRepositories, Set<String> repositories, Set<String> excludedRepositories)
