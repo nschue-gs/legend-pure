@@ -25,6 +25,7 @@ import org.apache.maven.plugins.annotations.ResolutionScope;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.project.ProjectDependenciesResolver;
 import org.eclipse.aether.RepositorySystemSession;
+import org.finos.legend.pure.m3.generator.BuildFingerprint;
 import org.finos.legend.pure.maven.shared.DependencyResolutionScope;
 import org.finos.legend.pure.maven.shared.ProjectDependencyResolution;
 import org.finos.legend.pure.runtime.java.compiled.generation.orchestrator.JavaCodeGeneration;
@@ -117,6 +118,27 @@ public class PureCompiledJarMojo extends AbstractMojo
     @Parameter(readonly = true, required = true, defaultValue = "${project.build.testOutputDirectory}")
     private File projectTestOutputDirectory;
 
+    /**
+     * Injected as plain values rather than read off {@code project.getBuild()} /
+     * {@code mojoExecution.getPlugin()}, which return {@code maven-model} types and would add an
+     * undeclared dependency that {@code dependency:analyze-only} fails the build on.
+     */
+    @Parameter(readonly = true, defaultValue = "${plugin.version}")
+    private String pluginVersion;
+
+    /**
+     * <p>Skip regeneration when this goal's inputs are unchanged since the last successful run in this
+     * {@code target/} directory. Off by default, so the goal behaves exactly as before unless opted
+     * in.</p>
+     *
+     * <p>Unlike {@code build-pure-jar} this goal has no {@code sourceDirectory}: it runs at
+     * {@code compile}, after {@code process-resources}, so the module's own Pure sources reach it
+     * through {@code target/classes}. Its own output lands there too, so the fingerprint separates
+     * them by suffix rather than by directory — see {@link BuildFingerprint}.</p>
+     */
+    @Parameter(defaultValue = "false", property = "legend.pure.incremental")
+    private boolean incremental;
+
     @Component
     private ProjectDependenciesResolver mavenProjectDependenciesResolver;
 
@@ -144,6 +166,14 @@ public class PureCompiledJarMojo extends AbstractMojo
             throw new MojoExecutionException("Error setting up classloader with project dependencies", e);
         }
 
+        File marker = new File(this.targetDirectory, "legend-pure-build-pure-compiled-jar.inputs");
+        String fingerprint = this.incremental ? this.fingerprint(dependencyUrls) : null;
+        if (this.incremental && BuildFingerprint.isUpToDate(marker, fingerprint))
+        {
+            getLog().info("  Pure compiled mode jar is up to date, skipping");
+            return;
+        }
+
         Log log = buildLog();
 
         ClassLoader savedClassLoader = Thread.currentThread().getContextClassLoader();
@@ -162,6 +192,50 @@ public class PureCompiledJarMojo extends AbstractMojo
         {
             Thread.currentThread().setContextClassLoader(savedClassLoader);
         }
+
+        // Reached only on success -- the catch above rethrows.
+        if (this.incremental)
+        {
+            java.util.List<File> outputs = new java.util.ArrayList<>();
+            outputs.add(this.classesDirectory);
+            File codegen = new File(this.targetDirectory, "generated-sources");
+            if (codegen.isDirectory())
+            {
+                outputs.add(codegen);
+            }
+            BuildFingerprint.writeMarker(marker, fingerprint, outputs);
+        }
+    }
+
+    private String fingerprint(URL[] dependencyUrls)
+    {
+        // The module's own target/classes is deliberately NOT excluded: it carries this goal's Pure
+        // inputs. BuildFingerprint's suffix filter keeps this goal's own .class/.pmf/.pbr output out.
+        return BuildFingerprint.builder()
+                .add("goal", "build-pure-compiled-jar")
+                .add("plugin", this.pluginVersion)
+                .add("generationType", this.generationType)
+                .add("addExternalAPI", this.addExternalAPI)
+                .add("externalAPIPackage", this.externalAPIPackage)
+                .add("generateMetadata", this.generateMetadata)
+                .add("generateSources", this.generateSources)
+                .add("preventJavaCompilation", this.preventJavaCompilation)
+                .add("generatePureTests", this.generatePureTests)
+                .add("classesDirectory", this.classesDirectory)
+                .add("targetDirectory", this.targetDirectory)
+                .add("repositories", canonical(this.repositories))
+                .add("excludedRepositories", canonical(this.excludedRepositories))
+                .add("extraRepositories", canonical(this.extraRepositories))
+                .addClasspathPureInputs("classpath", dependencyUrls)
+                .compute();
+    }
+
+    /**
+     * Sets iterate in unspecified order, so render them deterministically before fingerprinting.
+     */
+    private static String canonical(Set<String> values)
+    {
+        return (values == null) ? "<null>" : new java.util.TreeSet<>(values).toString();
     }
 
     private Log buildLog()

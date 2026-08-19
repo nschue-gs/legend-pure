@@ -205,6 +205,15 @@
                                 <argument>${project.version}</argument>
                                 <argument>platform</argument>
                                 <argument>${project.build.outputDirectory}</argument>
+                                <!--
+                                  This module cannot use the build-pure-jar goal: the plugin that holds
+                                  it depends on this module. These last two arguments give the generator
+                                  what that goal's up-to-date check gets from Maven, namely where to keep
+                                  its marker file and the Pure sources to fingerprint. Only used when
+                                  -Dlegend.pure.incremental=true; see PureJarGenerator.
+                                -->
+                                <argument>${project.build.directory}</argument>
+                                <argument>${project.basedir}/src/main/resources</argument>
                             </arguments>
                         </configuration>
                     </execution>
