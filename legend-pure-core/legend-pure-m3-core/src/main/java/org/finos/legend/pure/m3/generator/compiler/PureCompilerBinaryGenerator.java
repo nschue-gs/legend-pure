@@ -195,7 +195,7 @@ public class PureCompilerBinaryGenerator
         try
         {
             LOGGER.debug("Compiling modules {}", modulesToCompile.getRepositoryNames());
-            PureRuntime runtime = compile(classLoader, loader, modulesToCompile);
+            PureRuntime runtime = compile(classLoader, loader, modulesToCompile, modulesToSerialize);
             serialize(outputDirectory, modulesToSerialize, runtime, filePathProvider);
         }
         finally
@@ -217,7 +217,7 @@ public class PureCompilerBinaryGenerator
         }
     }
 
-    private static PureRuntime compile(ClassLoader classLoader, PureCompilerLoader loader, CodeRepositorySet codeRepositories)
+    private static PureRuntime compile(ClassLoader classLoader, PureCompilerLoader loader, CodeRepositorySet codeRepositories, SetIterable<String> modulesToSerialize)
     {
         long start = System.nanoTime();
         LOGGER.info("Starting compilation");
@@ -230,7 +230,9 @@ public class PureCompilerBinaryGenerator
 
             MutableList<String> reposToLoad = Lists.mutable.empty();
             MutableList<String> reposToCompile = Lists.mutable.empty();
-            codeRepositories.getRepositoryNames().forEach(r -> (loader.canLoad(r) ? reposToLoad : reposToCompile).add(r));
+            // A module being serialized must be compiled from source: on a rebuild its own previous output is on
+            // the classpath, and loading that instead (without back references) serializes an empty back-reference index.
+            codeRepositories.getRepositoryNames().forEach(r -> ((!modulesToSerialize.contains(r) && loader.canLoad(r)) ? reposToLoad : reposToCompile).add(r));
 
             if (reposToLoad.isEmpty())
             {
