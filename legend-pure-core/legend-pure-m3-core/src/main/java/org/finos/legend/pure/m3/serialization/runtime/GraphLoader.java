@@ -73,6 +73,7 @@ import org.finos.legend.pure.m4.serialization.binary.BinaryReaders;
 import java.net.URL;
 import java.util.Locale;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.RecursiveTask;
 
 public class GraphLoader
@@ -110,6 +111,37 @@ public class GraphLoader
     public GraphLoader(ModelRepository repository, Context context, ParserLibrary parserLibrary, InlineDSLLibrary inlineDSLLibrary, SourceRegistry sourceRegistry, URLPatternLibrary patternLibrary, PureRepositoryJarLibrary jarLibrary)
     {
         this(repository, context, parserLibrary, inlineDSLLibrary, sourceRegistry, patternLibrary, jarLibrary, null);
+    }
+
+    /**
+     * System property naming how many threads build tools may use to load PARs. Unset or 0 keeps loading
+     * on the calling thread.
+     */
+    public static final String LOAD_THREADS_PROPERTY = "legend.pure.loadThreads";
+
+    /**
+     * A pool for loading PARs, sized by {@link #LOAD_THREADS_PROPERTY}, or null when that is unset or not
+     * positive. The caller shuts the pool down when loading is done.
+     *
+     * <p>The pool's threads get the calling thread's context class loader. Build plugins load the project's
+     * dependencies through a class loader that is set only on the calling thread, and code reached while
+     * loading (Eclipse Collections' factory lookup, for one) finds implementations through the context
+     * class loader.
+     */
+    public static ForkJoinPool newLoadPoolFromSystemProperty()
+    {
+        int threads = Integer.getInteger(LOAD_THREADS_PROPERTY, 0);
+        if (threads <= 0)
+        {
+            return null;
+        }
+        ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
+        return new ForkJoinPool(threads, pool ->
+        {
+            ForkJoinWorkerThread thread = ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(pool);
+            thread.setContextClassLoader(contextClassLoader);
+            return thread;
+        }, null, false);
     }
 
     public void loadAll()

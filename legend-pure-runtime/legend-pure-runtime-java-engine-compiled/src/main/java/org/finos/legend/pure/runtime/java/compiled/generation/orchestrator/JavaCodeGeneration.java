@@ -34,6 +34,7 @@ import org.finos.legend.pure.m3.serialization.filesystem.usercodestorage.classpa
 import org.finos.legend.pure.m3.serialization.filesystem.usercodestorage.composite.CompositeCodeStorage;
 import org.finos.legend.pure.m3.serialization.grammar.Parser;
 import org.finos.legend.pure.m3.serialization.grammar.m3parser.inlinedsl.InlineDSL;
+import org.finos.legend.pure.m3.serialization.runtime.GraphLoader;
 import org.finos.legend.pure.m3.serialization.runtime.Message;
 import org.finos.legend.pure.m3.serialization.runtime.ParserService;
 import org.finos.legend.pure.m3.serialization.runtime.PureCompilerLoader;
@@ -55,6 +56,7 @@ import java.net.URL;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Locale;
+import java.util.concurrent.ForkJoinPool;
 import java.util.Set;
 
 public class JavaCodeGeneration
@@ -397,8 +399,15 @@ public class JavaCodeGeneration
 
             // Initialize from PAR files cache
             CompositeCodeStorage codeStorage = new CompositeCodeStorage(new ClassLoaderCodeStorage(Thread.currentThread().getContextClassLoader(), repositoriesForCompilation));
-            ClassLoaderPureGraphCache graphCache = new ClassLoaderPureGraphCache(Thread.currentThread().getContextClassLoader());
+            ForkJoinPool loadPool = GraphLoader.newLoadPoolFromSystemProperty();
+            ClassLoaderPureGraphCache graphCache = new ClassLoaderPureGraphCache(Thread.currentThread().getContextClassLoader(), loadPool);
             PureRuntime runtime = new PureRuntimeBuilder(codeStorage).withMessage(message).withCache(graphCache).setTransactionalByDefault(false).buildAndTryToInitializeFromCache();
+            if (loadPool != null)
+            {
+                // Only the cache load uses the pool; ForkJoinPool workers are daemon threads, so a load that
+                // throws before this line does not keep the JVM alive.
+                loadPool.shutdown();
+            }
             if (!runtime.isInitialized())
             {
                 CacheState cacheState = graphCache.getCacheState();

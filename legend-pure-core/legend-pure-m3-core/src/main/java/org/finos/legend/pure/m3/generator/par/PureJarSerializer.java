@@ -38,6 +38,7 @@ import org.finos.legend.pure.m4.tools.FileWriteTools;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.ForkJoinPool;
 
 public class PureJarSerializer
 {
@@ -90,8 +91,19 @@ public class PureJarSerializer
             // Load the PARS
             Message message = getMessage(log, "    ");
             PureRepositoryJarLibrary jarLibrary = SimplePureRepositoryJarLibrary.newLibrary(GraphLoader.findJars(repositoriesWithoutSource.collect(CodeRepository::getName), classLoader, message));
-            GraphLoader loader = new GraphLoader(runtime.getModelRepository(), runtime.getContext(), runtime.getIncrementalCompiler().getParserLibrary(), runtime.getIncrementalCompiler().getDslLibrary(), runtime.getSourceRegistry(), runtime.getURLPatternLibrary(), jarLibrary);
-            loader.loadAll(message);
+            ForkJoinPool loadPool = GraphLoader.newLoadPoolFromSystemProperty();
+            try
+            {
+                GraphLoader loader = new GraphLoader(runtime.getModelRepository(), runtime.getContext(), runtime.getIncrementalCompiler().getParserLibrary(), runtime.getIncrementalCompiler().getDslLibrary(), runtime.getSourceRegistry(), runtime.getURLPatternLibrary(), jarLibrary, loadPool);
+                loader.loadAll(message);
+            }
+            finally
+            {
+                if (loadPool != null)
+                {
+                    loadPool.shutdown();
+                }
+            }
 
             // Compile Sources
             log.info("    *Starting file compilation");
